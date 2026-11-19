@@ -5,6 +5,7 @@ CLI interface for Antigravity Telegram Agent v5.1
 Allows both the AI agent and the human user to create and manage scheduled tasks.
 """
 
+import os
 import sys
 import argparse
 import json
@@ -63,7 +64,7 @@ def main():
     if args.command == "add":
         chat_id = args.chat
         if not chat_id:
-            chat_id = auth_mgr.get_primary_admin_id() or 0
+            chat_id = int(os.getenv("TG_CURRENT_CHAT_ID", "0") or 0) or auth_mgr.get_primary_admin_id() or 0
 
         name = args.name or f"Task_{int(time.time())}"
         tid = add_task(

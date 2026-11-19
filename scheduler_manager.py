@@ -14,13 +14,22 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple, Callable, Awaitable
 
 from config import BASE_DIR, WORKSPACE_DIR, IS_WINDOWS
 
 logger = logging.getLogger("scheduler_manager")
 
 DB_PATH = str(BASE_DIR / "scheduled_tasks.db")
+
+# Registered callback from bot.py: async def cb(chat_id: int, prompt: str, header: str = "") -> Tuple[bool, str]
+_agent_turn_callback: Optional[Callable[[int, str, str], Awaitable[Tuple[bool, str]]]] = None
+
+
+def register_agent_turn_callback(cb: Callable[[int, str, str], Awaitable[Tuple[bool, str]]]) -> None:
+    """Register bot.py's full-context background agent turn executor."""
+    global _agent_turn_callback
+    _agent_turn_callback = cb
 
 
 def get_db(db_path: str = DB_PATH) -> sqlite3.Connection:
@@ -311,33 +320,41 @@ async def execute_task_now(task: Dict[str, Any], application: Optional[Any] = No
                 )
 
         elif action == "prompt":
-            from agent_runner import runner
-            from config import load_settings
-            app_settings = load_settings()
-
             scheduled_prompt = (
-                f"[TÂCHE PROGRAMMÉE AUTONOME : '{name}']\n"
-                f"Cette tâche s'exécute automatiquement selon sa planification.\n\n"
+                f"[AUTO-INVOCATION AUTONOME PROGRAMMÉE : '{name}']\n"
+                f"Cette requête a été déclenchée automatiquement à l'heure prévue pour que tu réfléchisses et agisses réellement.\n"
+                f"RÈGLE : N'envoie JAMAIS un message générique ou pré-écrit. Utilise tes outils, ta mémoire (mem.py), "
+                f"tes fichiers ou le web pour rechercher les vraies informations et rédiger une réponse 100% sur mesure.\n\n"
                 f"Consigne :\n{payload}"
             )
-            resp, ok = await runner.run_prompt_stream(
-                prompt=scheduled_prompt,
-                settings=app_settings,
-            )
-            success = ok
-            result_text = resp
+            if _agent_turn_callback and chat_id:
+                header = f"⏰ <b>Tâche Autonome :</b> {name}\n\n"
+                success, result_text = await _agent_turn_callback(chat_id, scheduled_prompt, header)
+            else:
+                from agent_runner import runner
+                from config import load_settings
+                app_settings = load_settings()
 
-            if application and chat_id:
-                from ui_helpers import md_to_html, sanitize_telegram_html, smart_split_html
-                hdr = f"⏰ <b>Tâche Programmée Exécutée :</b> {name}\n\n"
-                full_html = hdr + sanitize_telegram_html(md_to_html(resp))
-                chunks = smart_split_html(full_html)
-                for chunk in chunks:
-                    await application.bot.send_message(
-                        chat_id=chat_id,
-                        text=chunk,
-                        parse_mode="HTML",
-                    )
+                resp, ok = await runner.run_prompt_stream(
+                    prompt=scheduled_prompt,
+                    settings=app_settings,
+                    user_id=chat_id or None,
+                    chat_id=chat_id or None,
+                )
+                success = ok
+                result_text = resp
+
+                if application and chat_id:
+                    from ui_helpers import md_to_html, sanitize_telegram_html, smart_split_html
+                    hdr = f"⏰ <b>Tâche Programmée Exécutée :</b> {name}\n\n"
+                    full_html = hdr + sanitize_telegram_html(md_to_html(resp))
+                    chunks = smart_split_html(full_html)
+                    for chunk in chunks:
+                        await application.bot.send_message(
+                            chat_id=chat_id,
+                            text=chunk,
+                            parse_mode="HTML",
+                        )
 
     except Exception as e:
         logger.error(f"Error executing task #{tid}: {e}")

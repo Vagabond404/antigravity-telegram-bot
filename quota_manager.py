@@ -39,6 +39,7 @@ PREMIUM_MODELS = [
     "gemini-4-argon-medium",
     "gemini-4-argon-high",
     "gemini-4-argon-low",
+    "gemini-pro-orchestrator-neon",
     "gemini-pro-orchestrator-g1-pro",
     "claude-sonnet-5-5-medium",
     "claude-sonnet-5-5-high",
@@ -50,6 +51,10 @@ PREMIUM_MODELS = [
 
 # Fast execution & lightweight models with generous throughput limits
 FAST_MODELS = [
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-neon-low",
+    "gemini-4-neon-xhigh",
     "gemini-4-hydrogen-medium",
     "gemini-4-hydrogen-high",
     "gemini-4-hydrogen-low",
@@ -77,6 +82,7 @@ TIER_FAMILY_BUDGETS = {
     ACCOUNT_TIER_FREE: {
         "gemini": 1_000_000,
         "hydrogen": 0,        # Hydrogen requires Pro or Ultra tier
+        "neon": 0,            # Neon requires Pro or Ultra tier
         "carbon": 0,          # Carbon requires Ultra tier
         "argon": 0,           # Argon is not supported on standard Free tier
         "orchestrator": 0,
@@ -86,6 +92,7 @@ TIER_FAMILY_BUDGETS = {
     ACCOUNT_TIER_PRO: {
         "gemini": 3_000_000,
         "hydrogen": 3_000_000, # Dedicated fast execution model for Pro
+        "neon": 3_000_000,     # Dedicated Gemini 4 Neon model for Pro
         "carbon": 0,          # Carbon is Ultra only
         "argon": 400_000,
         "orchestrator": 400_000,
@@ -95,6 +102,7 @@ TIER_FAMILY_BUDGETS = {
     ACCOUNT_TIER_ULTRA: {
         "gemini": 10_000_000,
         "hydrogen": 10_000_000,
+        "neon": 10_000_000,
         "carbon": 2_000_000,  # Ultra frontier reasoning model
         "argon": 2_000_000,
         "orchestrator": 2_000_000,
@@ -499,7 +507,7 @@ class QuotaManager:
                     return cand, f"Free Plan ➔ {cand} (Flash Generous Quota)"
             # Fallback to any non-limited model
             for m in available_model_ids:
-                if not any(k in m for k in ("carbon", "argon", "hydrogen", "orchestrator", "claude")):
+                if not any(k in m for k in ("carbon", "argon", "hydrogen", "neon", "orchestrator", "claude")):
                     return m, f"Free Plan ➔ {m}"
 
         # 2. Pro / Ultra Plan - Complex Task: Assign Carbon (Ultra), Argon, Orchestrator or Claude
@@ -519,11 +527,12 @@ class QuotaManager:
                 if not limited:
                     return cand, f"Complex Task ➔ {cand} (Deep Reasoning)"
 
-            # Try Multi-Model Orchestrator
-            if "gemini-pro-orchestrator-g1-pro" in available_model_ids:
-                limited, _ = self.is_rate_limited("gemini-pro-orchestrator-g1-pro")
-                if not limited:
-                    return "gemini-pro-orchestrator-g1-pro", "Complex Orchestration ➔ Orchestrator"
+            # Try Multi-Model Orchestrator (Neon or Argon)
+            for orch_id in ("gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-g1-pro"):
+                if orch_id in available_model_ids:
+                    limited, _ = self.is_rate_limited(orch_id)
+                    if not limited:
+                        return orch_id, f"Complex Orchestration ➔ {orch_id}"
 
             # Next try Claude (Code & synthesis specialist)
             cand = find_match(["claude-sonnet-5-5", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high"])
@@ -532,25 +541,25 @@ class QuotaManager:
                 if not limited:
                     return cand, f"Technical Task ➔ {cand} (Claude Synthesis)"
 
-            # High-speed Hydrogen fallback for complex execution
-            cand = find_match(["gemini-4-hydrogen", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium"])
+            # High-speed Neon / Hydrogen fallback for complex execution
+            cand = find_match(["gemini-4-neon", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-hydrogen", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium"])
             if cand:
                 limited, _ = self.is_rate_limited(cand)
                 if not limited:
-                    return cand, f"Fast Execution Fallback ➔ {cand} (Gemini Hydrogen)"
+                    return cand, f"Fast Execution Fallback ➔ {cand}"
 
             # If premium models in cooldown, fall back cleanly to Flash
             cand = find_match(["gemini-3.8-flash", "gemini-3.8-flash-medium", "gemini-3.8-flash-low"])
             if cand:
                 return cand, f"Heavy Models on Cooldown ➔ {cand} (Resilient Fallback)"
 
-        # 3. Standard / Everyday Query: Use Hydrogen (if Pro/Ultra) or Flash to preserve reasoning quotas!
+        # 3. Standard / Everyday Query: Use Neon / Hydrogen (if Pro/Ultra) or Flash to preserve reasoning quotas!
         if not is_free_tier:
-            cand = find_match(["gemini-4-hydrogen", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high"])
+            cand = find_match(["gemini-4-neon", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-hydrogen", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high"])
             if cand:
                 limited, _ = self.is_rate_limited(cand)
                 if not limited:
-                    return cand, f"High-Speed Execution ➔ {cand} (Gemini Hydrogen)"
+                    return cand, f"High-Speed Execution ➔ {cand}"
 
         cand = find_match(["gemini-3.8-flash", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"])
         if cand:
@@ -614,6 +623,7 @@ class QuotaManager:
         if live_groups:
             group_icons = {
                 "gemini models": "⚡",
+                "gemini 4 neon": "🌟",
                 "gemini 4 hydrogen": "🚀",
                 "gemini 4 carbon": "💎",
                 "gemini 4 argon": "🧠",
@@ -659,6 +669,7 @@ class QuotaManager:
             # Fallback to local quota calculation if CLI is offline
             family_configs = [
                 ("gemini", "⚡ Gemini (Flash)", "gemini-3.8-flash-medium"),
+                ("neon", "🌟 Neon (Gemini 4 Neon)", "gemini-4-neon-medium"),
                 ("hydrogen", "🚀 Hydrogen (Gemini 4 Hydrogen)", "gemini-4-hydrogen-medium"),
                 ("carbon", "💎 Carbon (Gemini 4 Carbon)", "gemini-4-carbon-medium"),
                 ("argon", "🧠 Argon (Gemini 4 Argon)", "gemini-4-argon-medium"),

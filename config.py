@@ -182,6 +182,12 @@ MODEL_FAMILIES: Dict[str, List[str]] = {
         "gemini-4-hydrogen-high",
         "gemini-4-hydrogen-xhigh",
     ],
+    "neon": [
+        "gemini-4-neon-low",
+        "gemini-4-neon-medium",
+        "gemini-4-neon-high",
+        "gemini-4-neon-xhigh",
+    ],
     "carbon": [
         "gemini-4-carbon-low",
         "gemini-4-carbon-medium",
@@ -194,6 +200,7 @@ MODEL_FAMILIES: Dict[str, List[str]] = {
         "gemini-4-argon-high",
     ],
     "orchestrator": [
+        "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator-g1-pro",
     ],
     "claude": [
@@ -211,14 +218,16 @@ MODEL_FAMILIES: Dict[str, List[str]] = {
 
 
 def get_model_family(model_name: str) -> str:
-    """Return the Antigravity model family ('gemini', 'hydrogen', 'carbon', 'argon', 'orchestrator', 'claude', or 'other')."""
+    """Return the Antigravity model family ('gemini', 'hydrogen', 'neon', 'carbon', 'argon', 'orchestrator', 'claude', or 'other')."""
     m = (model_name or "").lower()
-    if "hydrogen" in m:
-        return "hydrogen"
-    if "carbon" in m:
-        return "carbon"
     if "orchestrator" in m:
         return "orchestrator"
+    if "hydrogen" in m:
+        return "hydrogen"
+    if "neon" in m:
+        return "neon"
+    if "carbon" in m:
+        return "carbon"
     if "argon" in m:
         return "argon"
     if "claude" in m:

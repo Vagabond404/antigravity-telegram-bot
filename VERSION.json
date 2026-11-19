@@ -1,7 +1,7 @@
 {
-  "bot_version": "5.2.0",
+  "bot_version": "5.3.0",
   "min_agy_version": "1.5.9",
   "repository": "https://github.com/Vagabond404/antigravity-telegram-bot.git",
   "branch": "main",
-  "changelog": "Antigravity Telegram Agent v5.2.0: Clean unified /model menu without effort duplicates (base models only), model-tailored /effort selector dynamically displaying supported thinking depths (e.g. xhigh for Hydrogen, max for Carbon), full support for Gemini 4 Hydrogen, Carbon & Orchestrator, upgraded to Antigravity CLI v1.5.9 with native run_workflow tool and smart quota telemetry."
+  "changelog": "Antigravity Telegram Agent v5.3.0: Added full support for Gemini 4 Neon & Orchestrator (Neon), native Temporary Web Upload Portal (upload_portal.py) for large/multi-file uploads with automatic agent wake-up, and true autonomous agent self-invocation (self_call.py & full-context scheduled prompt turns)."
 }

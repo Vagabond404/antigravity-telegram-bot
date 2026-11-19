@@ -51,7 +51,9 @@ def to_base_model_id(model_id: str) -> str:
 
 DEFAULT_MODELS_LIST: List[Tuple[str, str]] = [
     ("auto", "🤖 Auto (Smart Task & Quota Routing)"),
+    ("gemini-pro-orchestrator-neon", "🎛️ Orchestrator (Neon) [Pro/Ultra]"),
     ("gemini-pro-orchestrator-g1-pro", "🎛️ Gemini Pro Orchestrator (Argon) [Pro/Ultra]"),
+    ("gemini-4-neon", "🌟 Gemini 4 Neon [Pro/Ultra]"),
     ("gemini-4-hydrogen", "🚀 Gemini 4 Hydrogen [Pro/Ultra]"),
     ("gemini-4-carbon", "💎 Gemini 4 Carbon [Ultra]"),
     ("gemini-4-argon", "🧠 Gemini 4 Argon [Pro/Ultra]"),
@@ -77,7 +79,7 @@ def resolve_effort_flag(model_name: str, requested_effort: str) -> Optional[str]
     m = (model_name or "").lower()
     if "carbon" in m:
         return eff
-    elif "hydrogen" in m:
+    elif "hydrogen" in m or "neon" in m:
         return eff if eff in ("low", "medium", "high", "xhigh") else "high"
     elif "argon" in m or "flash" in m or "claude" in m:
         return eff if eff in ("low", "medium", "high") else "high"
@@ -143,24 +145,27 @@ def build_system_prompt(settings: dict) -> str:
     mem_script = str(BASE_DIR / "mem.py")
     browser_script = str(BASE_DIR / "browser_tool.py")
     cmd_script = str(BASE_DIR / "command_manager.py")
+    upload_script = str(BASE_DIR / "upload_portal.py")
+    self_call_script = str(BASE_DIR / "self_call.py")
+    tasks_script = str(BASE_DIR / "tasks.py")
 
     tier_lower = (account_tier or "auto").lower()
     if tier_lower == ACCOUNT_TIER_FREE:
         tier_section = """[GOOGLE SUBSCRIPTION CONSTRAINTS - FREE TIER]
 - Current Google Plan: FREE.
 - Available Models: Gemini Flash (`gemini-3.8-flash`).
-- Strict Restrictions: Multi-agent swarms, parallel subagent spawning, and heavy frontier models (Gemini 4 Carbon, Argon, Hydrogen, Orchestrator, Claude) are NOT available on Free Tier.
+- Strict Restrictions: Multi-agent swarms, parallel subagent spawning, and heavy frontier models (Gemini 4 Carbon, Argon, Neon, Hydrogen, Orchestrator, Claude) are NOT available on Free Tier.
 - Mode: Single-agent execution only. Keep reasoning direct, responsive, and quota-efficient."""
     elif tier_lower == ACCOUNT_TIER_PRO:
         tier_section = """[GOOGLE SUBSCRIPTION CONSTRAINTS - PRO TIER]
 - Current Google Plan: PRO.
-- Available Models: Gemini Pro Orchestrator, Gemini 4 Hydrogen (fast execution), Gemini 4 Argon (deep reasoning), Claude Sonnet/Opus, Gemini 3.8 Flash.
-- Swarm & Teamwork: Fully enabled! You can coordinate multi-agent teams using Hydrogen for coding/execution, Argon for verification, and Flash for documentation.
+- Available Models: Gemini Pro Orchestrator (Neon & Argon), Gemini 4 Neon, Gemini 4 Hydrogen (fast execution), Gemini 4 Argon (deep reasoning), Claude Sonnet/Opus, Gemini 3.8 Flash.
+- Swarm & Teamwork: Fully enabled! You can coordinate multi-agent teams using Neon/Hydrogen for coding/execution, Argon for verification, and Flash for documentation.
 - Strict Restriction: Gemini 4 Carbon (1M input / 1M continuation output tokens) is strictly reserved for Ultra accounts."""
     else:
         tier_section = """[GOOGLE SUBSCRIPTION CONSTRAINTS - ULTRA / ENTERPRISE TIER]
 - Current Google Plan: ULTRA / ENTERPRISE.
-- Available Models: Full access to Gemini 4 Carbon (1M tokens context & output), Gemini Pro Orchestrator, Gemini 4 Hydrogen, Gemini 4 Argon, Claude Opus/Sonnet, and all models.
+- Available Models: Full access to Gemini 4 Carbon (1M tokens context & output), Gemini Pro Orchestrator (Neon & Argon), Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 4 Argon, Claude Opus/Sonnet, and all models.
 - Swarm & Teamwork: Unlimited frontier multi-agent collaboration with all models and reasoning effort up to `max`."""
 
     prompt = f"""[AGENT ROLE & IDENTITY]
@@ -215,6 +220,15 @@ COMMUNICATION & EXECUTION RULES:
    - NEVER run blind recursive search (`grep -rn`, `find /`) on directories containing `node_modules`, `.venv`, `.git`, or root `/`.
    - ALWAYS exclude heavy dependency trees: `grep -rn --exclude-dir={{node_modules,.venv,.git,workspaces}} ...`.
    - Pipe large command outputs to `head -n 50`.
+8. 📦 TEMPORARY WEB UPLOAD PORTAL (LARGE OR MULTIPLE FILES):
+   - Telegram limits bot file downloads to 20 MB. Whenever the user wants to send a large file, multiple files, or asks for an upload link:
+     `"{py_exe}" "{upload_script}" create --context "<what to do with the files>"`
+   - Give the generated URL(s) to the user (works on phone, tablet, and PC). As soon as the user finishes uploading and clicks "Terminer et envoyer", you will be automatically woken up with the exact file paths to process their request!
+9. 🔄 AUTONOMOUS SELF-INVOCATION (`self_call.py` & `tasks.py`):
+   - Whenever you need to call yourself later or in the background so you genuinely **think, search memories/files/web, and craft a bespoke response** (instead of sending a static/pre-written template message):
+     * Immediate background turn: `"{py_exe}" "{self_call_script}" "<full reasoning instructions for yourself>"`
+     * Scheduled/recurring turn: `"{py_exe}" "{self_call_script}" "<full reasoning instructions>" --when "<08:00|in 30m|0 9 * * *>" --name "<task_name>"` (or `"{py_exe}" "{tasks_script}" add "<instructions>" --when "<expr>" --type prompt`)
+   - NEVER use `--type reminder` or a static script with template variables when the user expects real reasoning, research, or a custom-crafted message!
 """
 
     # Inject MCP servers section so the model always knows what MCP tools exist
@@ -320,7 +334,7 @@ async def fetch_available_models(force_refresh: bool = False) -> List[Tuple[str,
                     clean_lbl = clean_lbl.replace(sfx, "").strip()
                 if "carbon" in base_id and "[Ultra]" not in clean_lbl:
                     clean_lbl += " [Ultra]"
-                elif ("argon" in base_id or "hydrogen" in base_id or "orchestrator" in base_id or "claude" in base_id) and "[Pro" not in clean_lbl:
+                elif ("argon" in base_id or "hydrogen" in base_id or "neon" in base_id or "orchestrator" in base_id or "claude" in base_id) and "[Pro" not in clean_lbl:
                     clean_lbl += " [Pro/Ultra]"
                 parsed.append((base_id, clean_lbl))
 
@@ -632,7 +646,7 @@ class AgentRunner:
             # Free Tier: filter out premium and specialized models to avoid instant quota/access failures
             candidate_models = [
                 m for m in candidate_models
-                if not any(k in m for k in ("carbon", "argon", "hydrogen", "orchestrator", "claude"))
+                if not any(k in m for k in ("carbon", "argon", "hydrogen", "neon", "orchestrator", "claude"))
             ]
             if not candidate_models:
                 candidate_models = ["gemini-3.8-flash"]

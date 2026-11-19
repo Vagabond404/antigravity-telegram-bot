@@ -855,8 +855,21 @@ async def post_init(application) -> None:
     asyncio.create_task(auto_update_watcher_worker(application))
 
     # Autonomous Task Scheduler & Recurring Automations background loop
-    from scheduler_manager import scheduler_background_loop
+    from scheduler_manager import scheduler_background_loop, register_agent_turn_callback
+    async def _sched_turn_cb(c_id: int, p_txt: str, hdr: str = ""):
+        return await run_background_agent_turn(application, c_id, p_txt, header=hdr)
+    register_agent_turn_callback(_sched_turn_cb)
     asyncio.create_task(scheduler_background_loop(application))
+
+    # Temporary Web Upload Portal & Internal Self-Call Server
+    try:
+        from upload_portal import start_upload_server, register_agent_wakeup_callback
+        async def _upload_wakeup_cb(c_id: int, p_txt: str, hdr: str = ""):
+            await run_background_agent_turn(application, c_id, p_txt, header=hdr)
+        register_agent_wakeup_callback(_upload_wakeup_cb)
+        await start_upload_server()
+    except Exception as e:
+        logger.warning(f"Could not start Temporary Web Upload Portal: {e}")
 
 
 async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3322,7 +3335,7 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
         is_fr = (user_lang == "fr")
 
         # Tier Enforcement: Free Tier cannot select Pro/Ultra exclusive models
-        if account_tier == "free" and any(k in new_model for k in ("carbon", "argon", "hydrogen", "orchestrator", "claude")):
+        if account_tier == "free" and any(k in new_model for k in ("carbon", "argon", "hydrogen", "neon", "orchestrator", "claude")):
             err_alert = (
                 "❌ Modèle Pro/Ultra : Le forfait Gratuit (Free) n'a pas accès à ce modèle. Passez sur Pro ou Ultra dans /settings."
                 if is_fr else
@@ -4816,7 +4829,13 @@ async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     vid = update.message.video or update.message.animation or update.message.video_note
     if not vid:
         return
-    file = await vid.get_file()
+    try:
+        file = await vid.get_file()
+    except Exception as e:
+        if "too big" in str(e).lower():
+            await _offer_upload_portal_for_large_file(update, caption=update.message.caption or "", is_fr=is_fr)
+            return
+        raise
     ext = ".gif" if update.message.animation else ".mp4"
     orig_name = getattr(vid, "file_name", None) or f"video_{vid.file_unique_id}{ext}"
     safe_name = re.sub(r"[^\w.\-]", "_", orig_name)
@@ -4868,7 +4887,13 @@ async def handle_voice_message(update: Update, context: ContextTypes.DEFAULT_TYP
     media = update.message.voice or update.message.audio
     if not media:
         return
-    file = await media.get_file()
+    try:
+        file = await media.get_file()
+    except Exception as e:
+        if "too big" in str(e).lower():
+            await _offer_upload_portal_for_large_file(update, caption=update.message.caption or "", is_fr=is_fr)
+            return
+        raise
     is_voice = bool(update.message.voice)
     ext = ".ogg" if is_voice else (Path(getattr(media, "file_name", "") or "").suffix or ".mp3")
     orig_name = getattr(media, "file_name", None) or f"audio_{media.file_unique_id}{ext}"
@@ -4989,6 +5014,34 @@ async def _flush_doc_group(mg_id: str, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def _offer_upload_portal_for_large_file(update: Update, caption: str = "", is_fr: bool = True) -> None:
+    """Automatically create a temporary web upload portal link when Telegram rejects a >20MB file."""
+    from upload_portal import create_upload_session
+    chat_id = update.effective_chat.id
+    uid = update.effective_user.id if update.effective_user else chat_id
+    ctx = caption.strip() or ("Traiter les fichiers envoyés via le portail web." if is_fr else "Process files uploaded via the web portal.")
+    sess = create_upload_session(chat_id=chat_id, context_prompt=ctx, user_id=uid, ttl_seconds=3600)
+    urls = sess["urls"]["all"]
+    links_html = "\n".join(f"• <b>{h(u['label'])} :</b> {h(u['url'])}" for u in urls)
+    if is_fr:
+        msg = (
+            "📦 <b>Fichier trop volumineux pour Telegram (&gt; 20 Mo) !</b>\n\n"
+            "J'ai ouvert une <b>page web d'envoi temporaire</b> sans limite de taille :\n\n"
+            f"{links_html}\n\n"
+            "👉 <i>Ouvrez ce lien sur votre téléphone, tablette ou PC, importez votre/vos fichier(s), "
+            "puis cliquez sur <b>« Terminer et envoyer à l'Agent IA »</b>. Je reprendrai automatiquement votre demande juste après !</i>"
+        )
+    else:
+        msg = (
+            "📦 <b>File too large for Telegram (&gt; 20 MB)!</b>\n\n"
+            "I opened a <b>temporary web upload page</b> with no size limit:\n\n"
+            f"{links_html}\n\n"
+            "👉 <i>Open this link on your phone, tablet, or PC, upload your file(s), "
+            "and click <b>'Finish & Send to AI Agent'</b>. I will automatically resume your request right after!</i>"
+        )
+    await update.message.reply_text(msg, parse_mode=PM, disable_web_page_preview=True)
+
+
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     user = update.effective_user
@@ -5087,7 +5140,13 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # Standalone document
-    file = await doc.get_file()
+    try:
+        file = await doc.get_file()
+    except Exception as e:
+        if "too big" in str(e).lower():
+            await _offer_upload_portal_for_large_file(update, caption=update.message.caption or "", is_fr=is_fr)
+            return
+        raise
     dest_path = TEMP_DIR / safe_name
     await file.download_to_drive(str(dest_path))
 
@@ -5617,6 +5676,178 @@ async def _process_user_turn(
                     await _send_single_deliverable(context.bot, chat_id, fp, reply_to_msg=update.message)
             except Exception as e:
                 logger.warning(f"File delivery loop warning: {e}")
+
+
+async def run_background_agent_turn(
+    application,
+    chat_id: int,
+    prompt: str,
+    header: str = "",
+) -> tuple[bool, str]:
+    """
+    Execute a full-context autonomous agent turn in the background for a given chat_id.
+    Used by:
+      - Temporary Web Upload Portal when the user finishes uploading files
+      - Scheduled tasks & self_call.py for true agentic self-invocation (with full Mem0 memory, tools & live streaming)
+    """
+    effective_uid = int(chat_id)
+    user_lang = get_user_language(effective_uid)
+    is_fr = (user_lang == "fr")
+    chat_turn_lock = get_turn_lock(str(chat_id))
+
+    async with chat_turn_lock:
+        chat_transient_file = TEMP_DIR / f"tg_transient_{chat_id}.json"
+        chat_sent_files_file = TEMP_DIR / f"tg_sent_{chat_id}.json"
+        for pf in (chat_transient_file, chat_sent_files_file, TRANSIENT_MSGS_FILE, TURN_SENT_FILES_FILE):
+            try:
+                pf.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        active_settings = load_settings()
+        agent_name = active_settings.get("agent_name", "Antigravity Agent")
+        verbosity = active_settings.get("verbosity", "normal")
+        abort_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🛑 Stopper l'exécution" if is_fr else "🛑 Stop Execution", callback_data=f"abort_running:{chat_id}")]
+        ])
+
+        live_msg = None
+        turn_state = {"chat_id": chat_id, "live_msg": None, "aborted": False}
+        _active_chat_turns[chat_id] = turn_state
+
+        prep_text = "réfléchit..." if is_fr else "is thinking..."
+        try:
+            live_msg = await application.bot.send_message(
+                chat_id=chat_id,
+                text=f"{header}⏳ <b>{h(agent_name)} {prep_text}</b>",
+                reply_markup=abort_kb,
+                parse_mode=PM,
+            )
+            turn_state["live_msg"] = live_msg
+        except Exception as e:
+            logger.warning(f"Background turn failed sending initial ack: {e}")
+
+        last_rendered = ""
+        tool_blocks: List[tuple] = []
+        tool_start_times: Dict[str, float] = {}
+        start_time = asyncio.get_event_loop().time()
+
+        async def on_update(current_text: str, current_action: str):
+            nonlocal last_rendered
+            if turn_state.get("aborted") or not live_msg:
+                return
+            if not current_text and not current_action and not tool_blocks:
+                return
+            parts = []
+            if header:
+                parts.append(header.strip())
+            if verbosity != "compact" and tool_blocks:
+                max_blocks = 6 if verbosity == "detailed" else 3
+                parts.extend(blk for _, blk in tool_blocks[-max_blocks:])
+            if current_action:
+                elapsed = int(asyncio.get_event_loop().time() - start_time)
+                spinner = _next_spinner()
+                time_str = f" <code>{elapsed}s</code>" if elapsed >= 4 else ""
+                running_label = "En cours :" if is_fr else "Running:"
+                parts.append(f"{spinner} <b>{running_label}</b> <i>{h(current_action)}</i>{time_str}")
+            if current_text:
+                parts.append(sanitize_telegram_html(md_to_html(current_text)) + " <code>▌</code>")
+            display = "\n\n".join(parts)
+            if display != last_rendered:
+                if await safe_edit_message(live_msg, display, reply_markup=abort_kb):
+                    last_rendered = display
+
+        async def on_tool_call(tool_name: str, args: dict, call_id: str):
+            if not turn_state.get("aborted"):
+                tool_blocks.append((call_id, format_tool_call_html(tool_name, args, result=None)))
+                tool_start_times[call_id] = asyncio.get_event_loop().time()
+
+        async def on_tool_result(tool_name: str, args: dict, result: str, call_id: str, is_error: bool):
+            if turn_state.get("aborted"):
+                return
+            elapsed = ""
+            if call_id in tool_start_times:
+                secs = int(asyncio.get_event_loop().time() - tool_start_times.pop(call_id))
+                elapsed = f" [{secs}s]" if secs >= 2 else ""
+            res_time = f"{result}{elapsed}" if elapsed and result else result
+            block = format_tool_call_html(tool_name, args, result=res_time, is_error=is_error)
+            for i, (cid, _) in enumerate(tool_blocks):
+                if cid == call_id:
+                    tool_blocks[i] = (call_id, block)
+                    return
+            tool_blocks.append((call_id, block))
+
+        response_text = ""
+        is_success = False
+        try:
+            response_text, is_success = await runner.run_prompt_stream(
+                prompt=prompt,
+                settings=active_settings,
+                on_update=on_update,
+                on_tool_call=on_tool_call,
+                on_tool_result=on_tool_result,
+                user_id=effective_uid,
+                chat_id=chat_id,
+                bot_token=getattr(application.bot, "token", ""),
+            )
+            if is_success:
+                auth_mgr.record_turn_usage(effective_uid)
+        except Exception as e:
+            logger.error(f"Error during background agent turn: {e}")
+            response_text = f"❌ <b>Erreur :</b> <code>{h(str(e))}</code>"
+            is_success = False
+        finally:
+            _active_chat_turns.pop(chat_id, None)
+
+        if turn_state.get("aborted"):
+            if live_msg:
+                await safe_edit_message(live_msg, "🛑 <b>Exécution interrompue.</b>" if is_fr else "🛑 <b>Execution stopped.</b>", reply_markup=None)
+            return False, response_text
+
+        final_parts = []
+        if header:
+            final_parts.append(header.strip())
+        if verbosity == "detailed" and tool_blocks:
+            final_parts.extend(blk for _, blk in tool_blocks[-8:])
+        final_parts.append(sanitize_telegram_html(md_to_html(response_text)) if is_success else sanitize_telegram_html(response_text))
+        chunks = smart_split_html("\n\n".join(final_parts).strip())
+
+        if live_msg:
+            if not await safe_edit_message(live_msg, chunks[0], reply_markup=None):
+                await application.bot.send_message(chat_id=chat_id, text=chunks[0], parse_mode=PM)
+        else:
+            await application.bot.send_message(chat_id=chat_id, text=chunks[0], parse_mode=PM)
+
+        for chunk in chunks[1:]:
+            await application.bot.send_message(chat_id=chat_id, text=chunk, parse_mode=PM)
+
+        # Purge transient messages & deliver generated files
+        for tf_path in (chat_transient_file, TRANSIENT_MSGS_FILE):
+            if tf_path.exists():
+                try:
+                    for tid in json.loads(tf_path.read_text(encoding="utf-8")):
+                        try:
+                            await application.bot.delete_message(chat_id=chat_id, message_id=tid)
+                        except Exception:
+                            pass
+                    tf_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+        if is_success and active_settings.get("auto_send_files", True):
+            try:
+                already_sent = set()
+                for sf_path in (chat_sent_files_file, TURN_SENT_FILES_FILE):
+                    if sf_path.exists():
+                        already_sent.update(json.loads(sf_path.read_text(encoding="utf-8")))
+                        sf_path.unlink(missing_ok=True)
+                for fp in _extract_file_paths(response_text):
+                    if str(Path(fp).resolve()) not in already_sent:
+                        await _send_single_deliverable(application.bot, chat_id, fp)
+            except Exception as e:
+                logger.warning(f"Background turn file delivery warning: {e}")
+
+        return is_success, response_text
 
 
 # =============================================================================
