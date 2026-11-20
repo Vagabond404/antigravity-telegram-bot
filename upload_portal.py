@@ -41,13 +41,13 @@ PORT_FILE = TEMP_DIR / "upload_server_port.txt"
 INTERNAL_SECRET_FILE = TEMP_DIR / "upload_internal_secret.txt"
 DEFAULT_UPLOAD_PORT = int(os.getenv("UPLOAD_PORT", "8765"))
 
-# Registered callback from bot.py: async def cb(chat_id: int, prompt: str, header: str = "")
-_agent_wakeup_callback: Optional[Callable[[int, str, str], Awaitable[None]]] = None
+# Registered callback from bot.py: async def cb(chat_id: int, prompt: str, header: str = "", tg_msg_id: int = 0)
+_agent_wakeup_callback: Optional[Callable[[int, str, str, int], Awaitable[None]]] = None
 _web_runner = None
 _active_port: int = DEFAULT_UPLOAD_PORT
 
 
-def register_agent_wakeup_callback(cb: Callable[[int, str, str], Awaitable[None]]) -> None:
+def register_agent_wakeup_callback(cb: Callable[[int, str, str, int], Awaitable[None]]) -> None:
     """Register bot.py's background agent turn launcher."""
     global _agent_wakeup_callback
     _agent_wakeup_callback = cb
@@ -64,13 +64,21 @@ def get_db(db_path: str = DB_PATH) -> sqlite3.Connection:
             user_id INTEGER NOT NULL DEFAULT 0,
             context_prompt TEXT NOT NULL DEFAULT '',
             dest_dir TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'pending',  -- pending, uploading, completed, expired
+            status TEXT NOT NULL DEFAULT 'pending',  -- pending, uploading, completed, expired, cancelled
             files_json TEXT NOT NULL DEFAULT '[]',
             user_note TEXT NOT NULL DEFAULT '',
+            lang TEXT NOT NULL DEFAULT 'en',
+            tg_msg_id INTEGER NOT NULL DEFAULT 0,
             created_at REAL NOT NULL,
             expires_at REAL NOT NULL
         );
     """)
+    # Lightweight schema migration for existing DBs
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(upload_sessions)").fetchall()}
+    if "lang" not in cols:
+        conn.execute("ALTER TABLE upload_sessions ADD COLUMN lang TEXT NOT NULL DEFAULT 'en';")
+    if "tg_msg_id" not in cols:
+        conn.execute("ALTER TABLE upload_sessions ADD COLUMN tg_msg_id INTEGER NOT NULL DEFAULT 0;")
     conn.commit()
     return conn
 
@@ -102,6 +110,7 @@ def create_upload_session(
     context_prompt: str = "",
     user_id: int = 0,
     ttl_seconds: int = 3600,
+    lang: str = "en",
 ) -> Dict[str, Any]:
     """Create a new temporary upload session in SQLite."""
     token = secrets.token_urlsafe(12)
@@ -109,14 +118,15 @@ def create_upload_session(
     expires_at = now + max(60, int(ttl_seconds))
     dest_dir = UPLOADS_ROOT / f"session_{int(now)}_{token[:6]}"
     dest_dir.mkdir(parents=True, exist_ok=True)
+    clean_lang = "fr" if (lang or "en").lower().startswith("fr") else "en"
 
     conn = get_db()
     conn.execute(
         """
-        INSERT INTO upload_sessions (token, chat_id, user_id, context_prompt, dest_dir, status, files_json, created_at, expires_at)
-        VALUES (?, ?, ?, ?, ?, 'pending', '[]', ?, ?)
+        INSERT INTO upload_sessions (token, chat_id, user_id, context_prompt, dest_dir, status, files_json, lang, tg_msg_id, created_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, 'pending', '[]', ?, 0, ?, ?)
         """,
-        (token, int(chat_id), int(user_id or chat_id), context_prompt or "", str(dest_dir), now, expires_at),
+        (token, int(chat_id), int(user_id or chat_id), context_prompt or "", str(dest_dir), clean_lang, now, expires_at),
     )
     conn.commit()
     conn.close()
@@ -127,16 +137,33 @@ def create_upload_session(
         "user_id": int(user_id or chat_id),
         "context_prompt": context_prompt or "",
         "dest_dir": str(dest_dir),
+        "lang": clean_lang,
         "expires_at": expires_at,
         "urls": build_upload_urls(token),
     }
+
+
+def set_session_tg_msg_id(token: str, msg_id: int) -> None:
+    conn = get_db()
+    conn.execute("UPDATE upload_sessions SET tg_msg_id = ? WHERE token = ?", (int(msg_id), token))
+    conn.commit()
+    conn.close()
+
+
+def cancel_session(token: str) -> bool:
+    conn = get_db()
+    cur = conn.execute("UPDATE upload_sessions SET status = 'cancelled' WHERE token = ? AND status != 'completed'", (token,))
+    ok = cur.rowcount > 0
+    conn.commit()
+    conn.close()
+    return ok
 
 
 def get_session(token: str) -> Optional[Dict[str, Any]]:
     conn = get_db()
     cur = conn.cursor()
     cur.execute(
-        "SELECT token, chat_id, user_id, context_prompt, dest_dir, status, files_json, user_note, created_at, expires_at "
+        "SELECT token, chat_id, user_id, context_prompt, dest_dir, status, files_json, user_note, lang, tg_msg_id, created_at, expires_at "
         "FROM upload_sessions WHERE token = ?",
         (token,),
     )
@@ -157,8 +184,59 @@ def get_session(token: str) -> Optional[Dict[str, Any]]:
         "status": row[5],
         "files": files,
         "user_note": row[7] or "",
-        "created_at": row[8],
-        "expires_at": row[9],
+        "lang": row[8] or "en",
+        "tg_msg_id": int(row[9] or 0),
+        "created_at": row[10],
+        "expires_at": row[11],
+    }
+
+
+def complete_session_and_build_prompt(token: str, note: str = "") -> Optional[Dict[str, Any]]:
+    """Mark session completed and build the agent wakeup prompt with all uploaded files."""
+    sess = get_session(token)
+    if not sess or sess["status"] in ("completed", "cancelled"):
+        return None
+
+    clean_note = (note or sess.get("user_note") or "").strip()
+    conn = get_db()
+    conn.execute(
+        "UPDATE upload_sessions SET status = 'completed', user_note = ? WHERE token = ?",
+        (clean_note, token),
+    )
+    conn.commit()
+    conn.close()
+
+    files = sess.get("files", [])
+    chat_id = sess["chat_id"]
+    ctx_prompt = sess.get("context_prompt", "").strip()
+    is_fr = (sess.get("lang", "en") == "fr")
+
+    file_lines = []
+    for idx, f in enumerate(files, 1):
+        file_lines.append(
+            f"  {idx}. `{f['name']}` — Path: `{f['path']}` ({_format_size(int(f.get('size', 0)))}, {f.get('mime', 'unknown')})"
+        )
+    files_block = "\n".join(file_lines) if file_lines else "  (No files)"
+
+    note_block = f"\nAdditional user note:\n{clean_note}\n" if clean_note else ""
+    wakeup_prompt = (
+        f"[WEB UPLOAD PORTAL — {len(files)} FILE(S) RECEIVED]\n"
+        f"The user has finished uploading {len(files)} file(s) via the temporary web upload portal.\n\n"
+        f"Uploaded files on disk:\n{files_block}\n"
+        f"{note_block}\n"
+        f"User request:\n{ctx_prompt or 'Inspect and process the uploaded files.'}"
+    )
+    header = (
+        f"📥 <b>{len(files)} fichier(s) importé(s)</b>\n\n"
+        if is_fr else
+        f"📥 <b>{len(files)} file(s) uploaded</b>\n\n"
+    )
+    return {
+        "chat_id": chat_id,
+        "wakeup_prompt": wakeup_prompt,
+        "header": header,
+        "tg_msg_id": sess.get("tg_msg_id", 0),
+        "files_count": len(files),
     }
 
 
@@ -211,9 +289,9 @@ def build_upload_urls(token: str) -> Dict[str, Any]:
 
     lan_ip = _detect_lan_ip()
     if lan_ip:
-        urls.append({"label": "Réseau Local / Wi-Fi (Mobile / Tablette / PC)", "url": f"http://{lan_ip}:{port}/u/{token}"})
+        urls.append({"label": "Local Network / Wi-Fi (Phone / Tablet / PC)", "url": f"http://{lan_ip}:{port}/u/{token}"})
 
-    urls.append({"label": "Localhost (Ce PC)", "url": f"http://localhost:{port}/u/{token}"})
+    urls.append({"label": "Localhost (This PC)", "url": f"http://localhost:{port}/u/{token}"})
 
     return {
         "primary": urls[0]["url"],
@@ -246,17 +324,43 @@ def _format_size(size_bytes: int) -> str:
 def _render_upload_page(session: Dict[str, Any]) -> str:
     import html as html_lib
     token = session["token"]
-    ctx = html_lib.escape(session.get("context_prompt") or "Envoi de fichiers vers votre Agent IA Antigravity")
+    is_fr = (session.get("lang", "en") == "fr")
+    ctx = html_lib.escape(
+        session.get("context_prompt")
+        or ("Envoi de fichiers vers votre Agent IA Antigravity" if is_fr else "Upload files to your Antigravity AI Agent")
+    )
     expires_ts = int(session["expires_at"])
     existing_files = json.dumps(session.get("files", []))
-    is_completed = session["status"] == "completed"
+    is_completed = session.get("status") == "completed"
+
+    t_title = "Antigravity — Envoi de Fichiers" if is_fr else "Antigravity — File Upload"
+    t_badge_active = "⏳ Actif" if is_fr else "⏳ Active"
+    t_ctx_label = "📋 Contexte :" if is_fr else "📋 Request Context:"
+    t_drop_title = "Appuyez ou glissez vos fichiers ici" if is_fr else "Tap or drag & drop your files here"
+    t_drop_sub = "Aucun plafond de 20 Mo • Multi-fichiers • Téléphone, Tablette & PC" if is_fr else "No 20 MB limit • Multi-file • Phone, Tablet & PC"
+    t_note_label = "💬 Instructions complémentaires pour l'agent (optionnel) :" if is_fr else "💬 Additional instructions for the agent (optional):"
+    t_note_ph = "Ex: Voici les fichiers à analyser ou compresser..." if is_fr else "e.g. Here are the files to transcribe or compress..."
+    t_btn_idle = "🚀 Terminer et envoyer à l'Agent IA" if is_fr else "🚀 Finish & Send to AI Agent"
+    t_done_h2 = "Fichiers transmis à l'Agent !" if is_fr else "Files Sent to AI Agent!"
+    t_done_p = (
+        "L'Agent IA a été notifié instantanément et reprend votre demande sur Telegram.<br>Vous pouvez fermer cette page."
+        if is_fr else
+        "The AI Agent has been notified and is processing your request on Telegram.<br>You can close this page."
+    )
+    t_uploading = "Envoi en cours" if is_fr else "Uploading"
+    t_finish_n = ("Terminer et envoyer", "fichier") if is_fr else ("Finish & Send", "file")
+    t_received = "Reçu" if is_fr else "Received"
+    t_err = "Erreur" if is_fr else "Error"
+    t_net_err = "Erreur réseau" if is_fr else "Network error"
+    t_sending = "Transmission à l'Agent..." if is_fr else "Sending to AI Agent..."
+    t_expired = "⛔ Expiré" if is_fr else "⛔ Expired"
 
     return f"""<!DOCTYPE html>
-<html lang="fr">
+<html lang="{'fr' if is_fr else 'en'}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-<title>Antigravity — Envoi de Fichiers</title>
+<title>{t_title}</title>
 <style>
   :root {{
     --bg: #0b0f19;
@@ -438,39 +542,39 @@ def _render_upload_page(session: Dict[str, Any]) -> str:
 <div class="container">
   <div class="header">
     <div class="brand">⚡ Antigravity Upload</div>
-    <div class="badge" id="timerBadge">⏳ Actif</div>
+    <div class="badge" id="timerBadge">{t_badge_active}</div>
   </div>
 
   <div id="mainView" style="display: {'none' if is_completed else 'block'};">
     <div class="context-box">
-      <strong>📋 Contexte :</strong><br>{ctx}
+      <strong>{t_ctx_label}</strong><br>{ctx}
     </div>
 
     <div class="dropzone" id="dropzone">
       <div class="dropzone-icon">📁</div>
-      <div class="dropzone-title">Appuyez ou glissez vos fichiers ici</div>
-      <div class="dropzone-sub">Aucun plafond de 20 Mo • Multi-fichiers • Téléphone, Tablette & PC</div>
+      <div class="dropzone-title">{t_drop_title}</div>
+      <div class="dropzone-sub">{t_drop_sub}</div>
       <input type="file" id="fileInput" multiple style="display:none;">
     </div>
 
     <div class="file-list" id="fileList"></div>
 
     <div class="note-box">
-      <label for="userNote">💬 Instructions complémentaires pour l'agent (optionnel) :</label>
-      <textarea id="userNote" placeholder="Ex: Voici les 3 vidéos à compresser ou analyser..."></textarea>
+      <label for="userNote">{t_note_label}</label>
+      <textarea id="userNote" placeholder="{t_note_ph}"></textarea>
     </div>
 
     <div class="actions">
       <button class="btn btn-primary" id="completeBtn" disabled>
-        🚀 Terminer et envoyer à l'Agent IA
+        {t_btn_idle}
       </button>
     </div>
   </div>
 
   <div id="doneView" class="done-screen" style="display: {'block' if is_completed else 'none'};">
     <div style="font-size: 3rem;">✅</div>
-    <h2>Fichiers transmis à l'Agent !</h2>
-    <p>L'Agent IA a été notifié instantanément et reprend votre demande sur Telegram.<br>Vous pouvez fermer cette page.</p>
+    <h2>{t_done_h2}</h2>
+    <p>{t_done_p}</p>
   </div>
 </div>
 
@@ -497,11 +601,11 @@ function formatBytes(b) {{
 function updateCompleteBtn() {{
   completeBtn.disabled = !(uploadedCount > 0 && activeUploads === 0);
   if (activeUploads > 0) {{
-    completeBtn.textContent = `⏳ Envoi en cours (${{activeUploads}})...`;
+    completeBtn.textContent = `⏳ {t_uploading} (${{activeUploads}})...`;
   }} else if (uploadedCount > 0) {{
-    completeBtn.textContent = `🚀 Terminer et envoyer (${{uploadedCount}} fichier${{uploadedCount > 1 ? 's' : ''}})`;
+    completeBtn.textContent = `🚀 {t_finish_n[0]} (${{uploadedCount}} {t_finish_n[1]}${{uploadedCount > 1 ? 's' : ''}})`;
   }} else {{
-    completeBtn.textContent = '🚀 Terminer et envoyer à l\\'Agent IA';
+    completeBtn.textContent = {json.dumps(t_btn_idle)};
   }}
 }}
 
@@ -558,10 +662,10 @@ function uploadFile(file) {{
       uploadedCount++;
       fill.style.width = '100%';
       fill.classList.add('done');
-      meta.textContent = `✅ Reçu • ${{formatBytes(file.size)}}`;
+      meta.textContent = `✅ {t_received} • ${{formatBytes(file.size)}}`;
     }} else {{
       fill.classList.add('err');
-      meta.textContent = `❌ Erreur (${{xhr.status}})`;
+      meta.textContent = `❌ {t_err} (${{xhr.status}})`;
     }}
     updateCompleteBtn();
   }};
@@ -569,7 +673,7 @@ function uploadFile(file) {{
   xhr.onerror = () => {{
     activeUploads--;
     fill.classList.add('err');
-    meta.textContent = '❌ Erreur réseau';
+    meta.textContent = '❌ {t_net_err}';
     updateCompleteBtn();
   }};
 
@@ -595,7 +699,7 @@ dropzone.addEventListener('drop', (e) => {{
 
 completeBtn.addEventListener('click', async () => {{
   completeBtn.disabled = true;
-  completeBtn.textContent = '⏳ Transmission à l\\'Agent...';
+  completeBtn.textContent = {json.dumps("⏳ " + t_sending)};
   const note = document.getElementById('userNote').value || '';
   try {{
     const res = await fetch(`/api/complete/${{TOKEN}}`, {{
@@ -620,7 +724,7 @@ setInterval(() => {{
   const rem = Math.max(0, EXPIRES_AT - Math.floor(Date.now() / 1000));
   const m = Math.floor(rem / 60);
   const s = rem % 60;
-  timerBadge.textContent = rem > 0 ? `⏳ ${{m}}m ${{String(s).padStart(2, '0')}}s` : '⛔ Expiré';
+  timerBadge.textContent = rem > 0 ? `⏳ ${{m}}m ${{String(s).padStart(2, '0')}}s` : {json.dumps(t_expired)};
 }}, 1000);
 </script>
 </body>
@@ -718,42 +822,21 @@ async def start_upload_server() -> int:
         except Exception:
             pass
 
-        conn = get_db()
-        conn.execute(
-            "UPDATE upload_sessions SET status = 'completed', user_note = ? WHERE token = ?",
-            (note, token),
-        )
-        conn.commit()
-        conn.close()
+        result = complete_session_and_build_prompt(token, note=note)
+        if not result:
+            return web.json_response({"ok": True, "already_completed": True})
 
-        # Re-read fresh files list
-        sess = get_session(token)
-        files = sess.get("files", []) if sess else []
-        chat_id = sess["chat_id"] if sess else 0
-        ctx_prompt = sess.get("context_prompt", "") if sess else ""
-
-        file_lines = []
-        for idx, f in enumerate(files, 1):
-            file_lines.append(
-                f"  {idx}. `{f['name']}` — Path: `{f['path']}` ({_format_size(int(f.get('size', 0)))}, {f.get('mime', 'unknown')})"
+        if _agent_wakeup_callback and result["chat_id"]:
+            asyncio.create_task(
+                _agent_wakeup_callback(
+                    result["chat_id"],
+                    result["wakeup_prompt"],
+                    result["header"],
+                    result["tg_msg_id"],
+                )
             )
-        files_block = "\n".join(file_lines) if file_lines else "  (Aucun fichier)"
 
-        note_block = f"\n💬 Note de l'utilisateur depuis la page web :\n{note}\n" if note else ""
-        wakeup_prompt = (
-            f"[PORTAIL WEB D'ENVOI — FICHIERS REÇUS]\n"
-            f"L'utilisateur vient de terminer l'envoi de {len(files)} fichier(s) via le portail web temporaire.\n\n"
-            f"📋 Contexte initial de la demande :\n{ctx_prompt or 'Traiter les fichiers envoyés.'}\n"
-            f"{note_block}\n"
-            f"📁 Fichiers reçus sur le disque :\n{files_block}\n\n"
-            f"Inspecte immédiatement ces fichiers et traite la demande de l'utilisateur."
-        )
-
-        if _agent_wakeup_callback and chat_id:
-            header = f"📥 <b>{len(files)} fichier(s) reçu(s) via le portail web</b>\n\n"
-            asyncio.create_task(_agent_wakeup_callback(chat_id, wakeup_prompt, header))
-
-        return web.json_response({"ok": True, "files_count": len(files)})
+        return web.json_response({"ok": True, "files_count": result["files_count"]})
 
     async def handle_internal_self_call(request: web.Request) -> web.Response:
         if request.headers.get("X-Internal-Secret") != secret:
@@ -770,7 +853,7 @@ async def start_upload_server() -> int:
             return web.json_response({"ok": False, "error": "Missing chat_id or prompt"}, status=400)
 
         if _agent_wakeup_callback:
-            asyncio.create_task(_agent_wakeup_callback(chat_id, prompt, header))
+            asyncio.create_task(_agent_wakeup_callback(chat_id, prompt, header, 0))
             return web.json_response({"ok": True, "dispatched": True})
         return web.json_response({"ok": False, "error": "No wakeup callback registered"}, status=503)
 
@@ -824,14 +907,14 @@ def main():
         if args.json:
             print(json.dumps(sess, indent=2, ensure_ascii=False))
             return
-        print(f"✅ Page d'envoi temporaire créée (expire dans {args.ttl // 60} min) :")
+        print(f"✅ Temporary upload page created (expires in {args.ttl // 60} min):")
         for item in sess["urls"]["all"]:
-            print(f"  • {item['label']} : {item['url']}")
-        print(f"  • Dossier de destination : {sess['dest_dir']}")
-        print("ℹ️ Dès que l'utilisateur clique sur 'Terminer et envoyer', l'agent sera automatiquement relancé avec les fichiers.")
+            print(f"  • {item['label']}: {item['url']}")
+        print(f"  • Destination folder: {sess['dest_dir']}")
+        print("ℹ️ Once the user finishes uploading, the AI agent will be automatically woken up with the file paths.")
     elif args.command == "status":
         sess = get_session(args.token)
-        print(json.dumps(sess, indent=2, ensure_ascii=False) if sess else "❌ Session introuvable.")
+        print(json.dumps(sess, indent=2, ensure_ascii=False) if sess else "❌ Session not found.")
     else:
         parser.print_help()
 

@@ -725,7 +725,10 @@ async def _secondary_turn_dispatch(
 
 async def sync_telegram_commands(bot) -> None:
     try:
-        cmds = command_mgr.get_all_telegram_commands()
+        from telegram import BotCommand
+        cmds = list(command_mgr.get_all_telegram_commands())
+        if not any(c.command == "import_files" for c in cmds):
+            cmds.append(BotCommand("import_files", "Upload large or multiple files via temporary web portal"))
         await bot.set_my_commands(cmds)
         logger.info(f"Synchronized {len(cmds)} commands with Telegram Bot API.")
     except Exception as e:
@@ -864,7 +867,12 @@ async def post_init(application) -> None:
     # Temporary Web Upload Portal & Internal Self-Call Server
     try:
         from upload_portal import start_upload_server, register_agent_wakeup_callback
-        async def _upload_wakeup_cb(c_id: int, p_txt: str, hdr: str = ""):
+        async def _upload_wakeup_cb(c_id: int, p_txt: str, hdr: str = "", tg_msg_id: int = 0):
+            if tg_msg_id:
+                try:
+                    await application.bot.delete_message(chat_id=c_id, message_id=tg_msg_id)
+                except Exception:
+                    pass
             await run_background_agent_turn(application, c_id, p_txt, header=hdr)
         register_agent_wakeup_callback(_upload_wakeup_cb)
         await start_upload_server()
@@ -2105,6 +2113,63 @@ async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TY
 
     if data == "noop":
         await query.answer()
+        return
+
+    if data.startswith("upload_done:"):
+        token = data.split(":", 1)[1]
+        from upload_portal import get_session, complete_session_and_build_prompt
+        user_lang = get_user_language(uid)
+        is_fr = (user_lang == "fr")
+        sess = get_session(token)
+        if not sess:
+            await query.answer("❌ Session introuvable ou expirée." if is_fr else "❌ Session not found or expired.", show_alert=True)
+            return
+        if sess["status"] in ("completed", "cancelled"):
+            await query.answer("ℹ️ Cette session est déjà terminée." if is_fr else "ℹ️ This session is already finished.", show_alert=True)
+            try:
+                await query.message.delete()
+            except Exception:
+                pass
+            return
+        if not sess.get("files"):
+            await query.answer(
+                "⚠️ Aucun fichier reçu pour le moment ! Importez d'abord vos fichiers via le lien web."
+                if is_fr else
+                "⚠️ No files uploaded yet! Please upload at least one file on the web page first.",
+                show_alert=True,
+            )
+            return
+
+        result = complete_session_and_build_prompt(token)
+        if not result:
+            await query.answer("ℹ️ Déjà envoyé." if is_fr else "ℹ️ Already sent.")
+            return
+        await query.answer("✅ Fichiers confirmés ! Envoi à l'agent..." if is_fr else "✅ Files confirmed! Sending to AI Agent...")
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
+        asyncio.create_task(
+            run_background_agent_turn(
+                context.application,
+                result["chat_id"],
+                result["wakeup_prompt"],
+                header=result["header"],
+            )
+        )
+        return
+
+    if data.startswith("upload_cancel:"):
+        token = data.split(":", 1)[1]
+        from upload_portal import cancel_session
+        user_lang = get_user_language(uid)
+        is_fr = (user_lang == "fr")
+        cancel_session(token)
+        await query.answer("🗑️ Envoi annulé." if is_fr else "🗑️ Upload cancelled.")
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
         return
 
     if data == "guest_req:ask":
@@ -4581,6 +4646,12 @@ async def handle_prompt_message(update: Update, context: ContextTypes.DEFAULT_TY
         if await _handle_pending_admin_input(update, context, prompt):
             return
 
+    # /import_files keyword anywhere in prompt -> open temporary web upload portal first
+    has_import_kw, clean_prompt = _extract_import_files_command(prompt)
+    if has_import_kw:
+        await _send_import_files_portal(update, clean_prompt=clean_prompt, is_fr=is_fr, too_big=False)
+        return
+
     # Custom commands dispatch
     if prompt.startswith("/"):
         parts = prompt.split(maxsplit=1)
@@ -5014,32 +5085,94 @@ async def _flush_doc_group(mg_id: str, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-async def _offer_upload_portal_for_large_file(update: Update, caption: str = "", is_fr: bool = True) -> None:
-    """Automatically create a temporary web upload portal link when Telegram rejects a >20MB file."""
-    from upload_portal import create_upload_session
+def _extract_import_files_command(text: str) -> tuple[bool, str]:
+    """Detect '/import_files' anywhere in a prompt and return (found, cleaned_prompt)."""
+    if not text:
+        return False, ""
+    if not re.search(r"(?<!\S)/import_files(?:@\w+)?(?!\S)", text, flags=re.IGNORECASE):
+        return False, text
+    cleaned = re.sub(r"(?<!\S)/import_files(?:@\w+)?(?!\S)", "", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return True, cleaned
+
+
+async def _send_import_files_portal(
+    update: Update,
+    clean_prompt: str = "",
+    is_fr: bool = False,
+    too_big: bool = False,
+) -> None:
+    """Create a temporary web upload portal session and send links + interactive confirmation button."""
+    from upload_portal import create_upload_session, set_session_tg_msg_id
     chat_id = update.effective_chat.id
     uid = update.effective_user.id if update.effective_user else chat_id
-    ctx = caption.strip() or ("Traiter les fichiers envoyés via le portail web." if is_fr else "Process files uploaded via the web portal.")
-    sess = create_upload_session(chat_id=chat_id, context_prompt=ctx, user_id=uid, ttl_seconds=3600)
+    lang_code = "fr" if is_fr else "en"
+    ctx = clean_prompt.strip() or (
+        "Traiter les fichiers envoyés via le portail web." if is_fr else "Process files uploaded via the web portal."
+    )
+    sess = create_upload_session(chat_id=chat_id, context_prompt=ctx, user_id=uid, ttl_seconds=3600, lang=lang_code)
+    token = sess["token"]
     urls = sess["urls"]["all"]
-    links_html = "\n".join(f"• <b>{h(u['label'])} :</b> {h(u['url'])}" for u in urls)
+    links_html = "\n".join(f"• <b>{h(u['label'])}:</b> {h(u['url'])}" for u in urls)
+
     if is_fr:
-        msg = (
+        title = (
             "📦 <b>Fichier trop volumineux pour Telegram (&gt; 20 Mo) !</b>\n\n"
-            "J'ai ouvert une <b>page web d'envoi temporaire</b> sans limite de taille :\n\n"
-            f"{links_html}\n\n"
-            "👉 <i>Ouvrez ce lien sur votre téléphone, tablette ou PC, importez votre/vos fichier(s), "
-            "puis cliquez sur <b>« Terminer et envoyer à l'Agent IA »</b>. Je reprendrai automatiquement votre demande juste après !</i>"
+            if too_big else
+            "📤 <b>Portail d'envoi temporaire prêt !</b>\n\n"
         )
-    else:
+        prompt_preview = f"📝 <b>Demande en attente :</b> <i>{h(ctx[:300])}</i>\n\n" if clean_prompt.strip() else ""
         msg = (
-            "📦 <b>File too large for Telegram (&gt; 20 MB)!</b>\n\n"
-            "I opened a <b>temporary web upload page</b> with no size limit:\n\n"
+            f"{title}"
+            f"{prompt_preview}"
+            "Importez un ou plusieurs fichiers (sans limite de taille) via :\n"
             f"{links_html}\n\n"
-            "👉 <i>Open this link on your phone, tablet, or PC, upload your file(s), "
-            "and click <b>'Finish & Send to AI Agent'</b>. I will automatically resume your request right after!</i>"
+            "👉 <i>Une fois tous vos fichiers importés sur la page web, cliquez sur le bouton ci-dessous pour lancer l'agent avec vos fichiers :</i>"
         )
-    await update.message.reply_text(msg, parse_mode=PM, disable_web_page_preview=True)
+        btn_done = "✅ Fichiers importés — Envoyer à l'agent"
+        btn_cancel = "❌ Annuler"
+    else:
+        title = (
+            "📦 <b>File too large for Telegram (&gt; 20 MB)!</b>\n\n"
+            if too_big else
+            "📤 <b>Temporary Upload Portal Ready!</b>\n\n"
+        )
+        prompt_preview = f"📝 <b>Pending request:</b> <i>{h(ctx[:300])}</i>\n\n" if clean_prompt.strip() else ""
+        msg = (
+            f"{title}"
+            f"{prompt_preview}"
+            "Upload one or more files (no size limit) using:\n"
+            f"{links_html}\n\n"
+            "👉 <i>Once all your files are uploaded on the web page, click the button below to send everything to the AI agent:</i>"
+        )
+        btn_done = "✅ Done Uploading — Send to Agent"
+        btn_cancel = "❌ Cancel"
+
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton(btn_done, callback_data=f"upload_done:{token}")],
+        [InlineKeyboardButton(btn_cancel, callback_data=f"upload_cancel:{token}")],
+    ])
+    sent = await update.message.reply_text(msg, reply_markup=kb, parse_mode=PM, disable_web_page_preview=True)
+    set_session_tg_msg_id(token, sent.message_id)
+
+
+async def _offer_upload_portal_for_large_file(update: Update, caption: str = "", is_fr: bool = False) -> None:
+    """Automatically create a temporary web upload portal link when Telegram rejects a >20MB file."""
+    await _send_import_files_portal(update, clean_prompt=caption, is_fr=is_fr, too_big=True)
+
+
+async def cmd_import_files(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle /import_files command (at the start of a message)."""
+    if not is_private_chat(update):
+        return
+    user = update.effective_user
+    uid = user.id if user else 0
+    if not auth_mgr.is_authorized(uid):
+        return
+    raw_text = update.message.text or ""
+    user_lang = detect_and_set_language(uid, raw_text, getattr(user, "language_code", None))
+    _, clean_prompt = _extract_import_files_command(raw_text)
+    await _send_import_files_portal(update, clean_prompt=clean_prompt, is_fr=(user_lang == "fr"), too_big=False)
 
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -6130,6 +6263,7 @@ def main():
     app.add_handler(CommandHandler("autoheal", cmd_autoheal))
     app.add_handler(CommandHandler("language", cmd_language))
     app.add_handler(CommandHandler("lang", cmd_language))
+    app.add_handler(CommandHandler("import_files", cmd_import_files))
     app.add_handler(ChatMemberHandler(on_chat_member_updated, ChatMemberHandler.MY_CHAT_MEMBER))
 
     # Pre-register built-in custom commands (/goal, /grill_me, /plan, /boost, /teamwork, etc.)

@@ -31,8 +31,8 @@ def test_upload_portal_lifecycle(tmp_path, monkeypatch):
 
     woke_up = []
 
-    async def fake_wakeup(chat_id: int, prompt: str, header: str = ""):
-        woke_up.append((chat_id, prompt, header))
+    async def fake_wakeup(chat_id: int, prompt: str, header: str = "", tg_msg_id: int = 0):
+        woke_up.append((chat_id, prompt, header, tg_msg_id))
 
     upload_portal.register_agent_wakeup_callback(fake_wakeup)
 
@@ -117,3 +117,31 @@ def test_scheduler_uses_registered_agent_callback(tmp_path, monkeypatch):
     assert len(called) == 1
     assert called[0][0] == 999
     assert "Check my memory and summarize" in called[0][1]
+
+
+def test_import_files_keyword_and_default_english(tmp_path, monkeypatch):
+    import bot
+    monkeypatch.setattr(upload_portal, "DB_PATH", str(tmp_path / "up2.db"))
+    monkeypatch.setattr(upload_portal, "UPLOADS_ROOT", tmp_path / "uploads2")
+
+    found, cleaned = bot._extract_import_files_command(
+        "Please transcribe these audio files and compress them /import_files"
+    )
+    assert found is True
+    assert cleaned == "Please transcribe these audio files and compress them"
+    assert "/import_files" not in cleaned
+
+    found2, cleaned2 = bot._extract_import_files_command("/import_files Summarize these PDFs")
+    assert found2 is True
+    assert cleaned2 == "Summarize these PDFs"
+
+    found3, cleaned3 = bot._extract_import_files_command("Normal message without command")
+    assert found3 is False
+    assert cleaned3 == "Normal message without command"
+
+    sess = upload_portal.create_upload_session(chat_id=42, context_prompt=cleaned)
+    assert sess["lang"] == "en"
+    html = upload_portal._render_upload_page(sess)
+    assert "Tap or drag &amp; drop" in html or "Tap or drag & drop" in html
+    assert "Finish & Send to AI Agent" in html
+
