@@ -39,7 +39,9 @@ PREMIUM_MODELS = [
     "gemini-4-argon-medium",
     "gemini-4-argon-high",
     "gemini-4-argon-low",
+    "gemini-pro-orchestrator",
     "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator-argon",
     "gemini-pro-orchestrator-g1-pro",
     "claude-sonnet-5-5-medium",
     "claude-sonnet-5-5-high",
@@ -527,8 +529,11 @@ class QuotaManager:
                 if not limited:
                     return cand, f"Complex Task ➔ {cand} (Deep Reasoning)"
 
-            # Try Multi-Model Orchestrator (Neon or Argon)
-            for orch_id in ("gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-g1-pro"):
+            # Try Multi-Model Orchestrator (Carbon on Ultra, Neon or Argon on Pro/Ultra)
+            orch_candidates = ["gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-g1-pro"]
+            if is_ultra:
+                orch_candidates.insert(0, "gemini-pro-orchestrator")
+            for orch_id in orch_candidates:
                 if orch_id in available_model_ids:
                     limited, _ = self.is_rate_limited(orch_id)
                     if not limited:
@@ -707,8 +712,9 @@ class QuotaManager:
 
         # 2. Per-model breakdown
         known_display_order = [
-            ("gemini-3.8-flash-medium", "Gemini 3.8 Flash (Medium)"),
-            ("gemini-4-argon-medium", "Gemini 4 Argon (Medium)"),
+            ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+            ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+            ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
             ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
             ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
         ]

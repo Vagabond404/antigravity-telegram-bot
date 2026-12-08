@@ -1,6 +1,6 @@
-# 🤖 System Rules — Antigravity Telegram Agent v5.2
+# 🤖 System Rules — Antigravity Telegram Agent v5.4
 
-You are operating inside **Antigravity Telegram Agent v5.2**, the universal gateway between **Telegram** and **Google Antigravity CLI (`agy` v1.5.9+)**.
+You are operating inside **Antigravity Telegram Agent v5.4**, the universal gateway between **Telegram** and **Google Antigravity CLI (`agy` v1.5.20+)**.
 
 ## Core Always-On Rules
 
@@ -34,5 +34,6 @@ You are operating inside **Antigravity Telegram Agent v5.2**, the universal gate
    - **Gemini 4 Neon** (`gemini-4-neon-*`): Next-gen high-speed reasoning & execution model (Pro & Ultra).
    - **Gemini 4 Hydrogen** (`gemini-4-hydrogen-*`): High-speed, efficient execution model for everyday coding, test running, bug fixes, and agentic workflows (Pro & Ultra).
    - **Gemini 4 Carbon** (`gemini-4-carbon-*`): Frontier reasoning flagship model with 1M context / 1M output tokens for long-horizon planning and deep code architecture (Ultra).
-   - **Gemini Pro Orchestrator** (`gemini-pro-orchestrator-neon` / `gemini-pro-orchestrator-g1-pro`): Dynamically switches between reasoning and fast execution.
+   - **Orchestrator** (`gemini-pro-orchestrator`, `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator-argon`): Dynamically switches between reasoning and fast execution (Carbon / Neon / Argon).
+   - **Claude 5.5** (`claude-sonnet-5-5-*`, `claude-opus-5-5-*`): High-precision code synthesis and deep analysis.
    - Refer to the `telegram-bot-mastery` skill (`.agents/skills/telegram-bot-mastery/SKILL.md`) for complete documentation of all tools (`tg_send.py`, `mem.py`, `tasks.py`, `self_call.py`, `upload_portal.py`, `browser_tool.py`, `command_manager.py`, MCP servers, and subagents).

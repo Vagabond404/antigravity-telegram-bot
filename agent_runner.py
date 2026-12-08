@@ -41,7 +41,13 @@ logger = logging.getLogger("agent_runner")
 def to_base_model_id(model_id: str) -> str:
     """Normalize any full model ID (with effort suffix) to its clean base model ID."""
     m = (model_id or "").strip()
-    if m in ("auto", "gemini-pro-orchestrator-g1-pro"):
+    if m in (
+        "auto",
+        "gemini-pro-orchestrator",
+        "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator-argon",
+        "gemini-pro-orchestrator-g1-pro",
+    ):
         return m
     for suffix in ("-xhigh", "-high", "-medium", "-low", "-max"):
         if m.endswith(suffix):
@@ -52,15 +58,13 @@ def to_base_model_id(model_id: str) -> str:
 DEFAULT_MODELS_LIST: List[Tuple[str, str]] = [
     ("auto", "🤖 Auto (Smart Task & Quota Routing)"),
     ("gemini-pro-orchestrator-neon", "🎛️ Orchestrator (Neon) [Pro/Ultra]"),
-    ("gemini-pro-orchestrator-g1-pro", "🎛️ Gemini Pro Orchestrator (Argon) [Pro/Ultra]"),
+    ("gemini-pro-orchestrator", "🎛️ Orchestrator (Carbon) [Ultra]"),
+    ("gemini-pro-orchestrator-argon", "🎛️ Orchestrator (Argon) [Pro/Ultra]"),
     ("gemini-4-neon", "🌟 Gemini 4 Neon [Pro/Ultra]"),
     ("gemini-4-hydrogen", "🚀 Gemini 4 Hydrogen [Pro/Ultra]"),
     ("gemini-4-carbon", "💎 Gemini 4 Carbon [Ultra]"),
-    ("gemini-4-argon", "🧠 Gemini 4 Argon [Pro/Ultra]"),
-    ("gemini-3.8-flash", "⚡ Gemini 3.8 Flash"),
     ("claude-sonnet-5-5", "📜 Claude Sonnet 5.5 [Pro/Ultra]"),
     ("claude-opus-5-5", "👑 Claude Opus 5.5 [Pro/Ultra]"),
-    ("gpt-oss-120b", "🌐 GPT-OSS 120B (Medium)"),
 ]
 
 _cached_models: List[Tuple[str, str]] = list(DEFAULT_MODELS_LIST)
@@ -159,13 +163,13 @@ def build_system_prompt(settings: dict) -> str:
     elif tier_lower == ACCOUNT_TIER_PRO:
         tier_section = """[GOOGLE SUBSCRIPTION CONSTRAINTS - PRO TIER]
 - Current Google Plan: PRO.
-- Available Models: Gemini Pro Orchestrator (Neon & Argon), Gemini 4 Neon, Gemini 4 Hydrogen (fast execution), Gemini 4 Argon (deep reasoning), Claude Sonnet/Opus, Gemini 3.8 Flash.
-- Swarm & Teamwork: Fully enabled! You can coordinate multi-agent teams using Neon/Hydrogen for coding/execution, Argon for verification, and Flash for documentation.
-- Strict Restriction: Gemini 4 Carbon (1M input / 1M continuation output tokens) is strictly reserved for Ultra accounts."""
+- Available Models: Orchestrator (Neon & Argon), Gemini 4 Neon, Gemini 4 Hydrogen (fast execution), Claude Sonnet/Opus 5.5.
+- Swarm & Teamwork: Fully enabled! You can coordinate multi-agent teams using Hydrogen/Neon for coding/execution and Orchestrator/Claude for verification.
+- Strict Restriction: Gemini 4 Carbon (1M input / 1M continuation output tokens) and Orchestrator (Carbon) are reserved for Ultra accounts."""
     else:
         tier_section = """[GOOGLE SUBSCRIPTION CONSTRAINTS - ULTRA / ENTERPRISE TIER]
 - Current Google Plan: ULTRA / ENTERPRISE.
-- Available Models: Full access to Gemini 4 Carbon (1M tokens context & output), Gemini Pro Orchestrator (Neon & Argon), Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 4 Argon, Claude Opus/Sonnet, and all models.
+- Available Models: Full access to Gemini 4 Carbon (1M tokens context & output), Orchestrator (Carbon, Neon & Argon), Gemini 4 Neon, Gemini 4 Hydrogen, Claude Opus/Sonnet 5.5, and all models.
 - Swarm & Teamwork: Unlimited frontier multi-agent collaboration with all models and reasoning effort up to `max`."""
 
     prompt = f"""[AGENT ROLE & IDENTITY]
@@ -213,7 +217,7 @@ COMMUNICATION & EXECUTION RULES:
      * As Swarm Coordinator, do NOT perform heavy edits yourself inline.
      * Name the swarm: `swarm(action="title", title="...")`.
      * Spawn workers with specific roles and models: `swarm(action="add", name="coder", model="gemini-4-hydrogen", workspace="share", brief="...")`.
-     * Use `gemini-4-hydrogen` for rapid code generation & test runs, `gemini-3.8-flash` for fast research, and `gemini-4-argon` (or `gemini-4-carbon` on Ultra) for deep verification.
+     * Use `gemini-4-hydrogen` for rapid code generation & test runs, `gemini-4-neon` for fast research/reasoning, and `gemini-4-carbon` (or `claude-opus-5-5` / `gemini-pro-orchestrator`) for deep verification.
      * Coordinate on the shared board via `post_message` and `read_board`.
      * You can also use `run_workflow` to fan out automated Python workflow scripts across parallel subagents.
 7. ⚡ EMBEDDED ARM HARDWARE PERFORMANCE (Armbian / TV-Box):
@@ -332,7 +336,9 @@ async def fetch_available_models(force_refresh: bool = False) -> List[Tuple[str,
                 clean_lbl = mod_label or base_id
                 for sfx in ("(High)", "(Medium)", "(Low)", "(XHigh)", "(Max)"):
                     clean_lbl = clean_lbl.replace(sfx, "").strip()
-                if "carbon" in base_id and "[Ultra]" not in clean_lbl:
+                if base_id == "gemini-pro-orchestrator":
+                    clean_lbl = "Orchestrator (Carbon) [Ultra]"
+                elif ("carbon" in base_id) and "[Ultra]" not in clean_lbl:
                     clean_lbl += " [Ultra]"
                 elif ("argon" in base_id or "hydrogen" in base_id or "neon" in base_id or "orchestrator" in base_id or "claude" in base_id) and "[Pro" not in clean_lbl:
                     clean_lbl += " [Pro/Ultra]"
@@ -649,21 +655,21 @@ class AgentRunner:
                 if not any(k in m for k in ("carbon", "argon", "hydrogen", "neon", "orchestrator", "claude"))
             ]
             if not candidate_models:
-                candidate_models = ["gemini-3.8-flash"]
+                candidate_models = [m for m in model_ids if "hydrogen" in m or "neon" in m] or ["gemini-4-hydrogen"]
         elif account_tier == ACCOUNT_TIER_PRO:
             # Pro Tier: Carbon is reserved for Ultra accounts
             candidate_models = [
                 m for m in candidate_models
-                if "carbon" not in m
+                if "carbon" not in m and m != "gemini-pro-orchestrator"
             ]
 
-        # GUARANTEE RESILIENCE: Ensure Flash is ALWAYS present in the candidate chain
-        flash_fallbacks = ["gemini-3.8-flash", "gemini-3.8-flash-medium", "gemini-3.8-flash-low"]
-        for ff in flash_fallbacks:
+        # GUARANTEE RESILIENCE: Ensure fast execution fallback is ALWAYS present in the candidate chain
+        fast_fallbacks = ["gemini-4-hydrogen", "gemini-4-hydrogen-medium", "gemini-4-neon", "gemini-4-neon-medium", "gemini-3.8-flash"]
+        for ff in fast_fallbacks:
             if ff in model_ids and ff not in candidate_models:
                 candidate_models.append(ff)
-        if not any("flash" in m for m in candidate_models):
-            candidate_models.append("gemini-3.8-flash")
+        if not candidate_models:
+            candidate_models.append("gemini-4-hydrogen")
 
         governor.start_turn()
         self._is_running_prompt = True

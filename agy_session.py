@@ -210,9 +210,9 @@ class AgySession:
         Start or verify the warm `agy` background process.
         Restarts if configuration changed (e.g. model or mode) or reset requested.
         """
-        model = settings.get("model", "gemini-3.8-flash-low")
+        model = settings.get("model", "gemini-4-hydrogen-medium")
         if model == "auto" or not model:
-            model = "gemini-3.8-flash-low"
+            model = "gemini-4-hydrogen-medium"
         mode = settings.get("mode", "auto-approve")
         effort = settings.get("effort", "auto")
         ws_dir = Path(settings.get("workspace_dir", str(config.WORKSPACE_DIR)))

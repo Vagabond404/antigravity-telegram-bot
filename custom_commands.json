@@ -60,5 +60,213 @@
       "timeout": 0
     },
     "created_by": "system"
+  },
+  "drill_me": {
+    "description": "Deep interactive interview & technical drill-down before coding",
+    "template": "[INTERACTIVE DRILL-ME / ARCHITECTURE INTERVIEW]\nBefore writing any code, conduct a focused interactive interview with the user. Ask targeted questions one by one to clarify requirements, edge cases, constraints, and technical tradeoffs. Provide clear recommendations and validate every key decision.\n\nTopic / Scope:\n{prompt}",
+    "overrides": {
+      "mode": "accept-edits",
+      "effort": "medium"
+    },
+    "created_by": "system"
+  },
+  "verify": {
+    "description": "Run build/test checks, fix failures, and loop until all green",
+    "template": "[VERIFICATION LOOP / VERIFY]\nRun the project's linters, type checks, and test suite. For every failure, diagnose the root cause, apply a clean fix, and re-run verification until everything passes.\n\nVerification Target:\n{prompt}",
+    "overrides": {
+      "mode": "auto-approve",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "qa": {
+    "description": "End-to-end QA testing of the app, API, or CLI and bug fixing",
+    "template": "[QA TESTING & BUG FIX MODE / QA]\nTest the application, API, or CLI thoroughly end-to-end (edge cases, error handling, UX, regressions). Fix any bugs discovered and verify the fixes with concrete test runs.\n\nQA Scope:\n{prompt}",
+    "overrides": {
+      "mode": "auto-approve",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "review": {
+    "description": "Thorough code review for bugs, security, performance, and bloat",
+    "template": "[SENIOR CODE REVIEW MODE / REVIEW]\nPerform a rigorous code review of the target code or recent changes. Check correctness, edge cases, security, concurrency, performance, test coverage, and unnecessary complexity. Report concrete findings with exact file paths and line references.\n\nReview Target:\n{prompt}",
+    "overrides": {
+      "mode": "plan",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "debug": {
+    "description": "Systematic root-cause debugging: reproduce, isolate, fix, verify",
+    "template": "[SYSTEMATIC DEBUGGING MODE / DEBUG]\nDo not guess. Reproduce the issue first, inspect logs and stack traces, isolate the exact root cause, implement a minimal targeted fix, and verify it passes.\n\nBug / Symptom:\n{prompt}",
+    "overrides": {
+      "mode": "auto-approve",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "security": {
+    "description": "Security audit (OWASP Top 10, secrets, injections, auth, permissions)",
+    "template": "[SECURITY AUDIT MODE / SECURITY]\nAudit the target code or system for vulnerabilities: secret leaks, SQL/command injection, XSS/CSRF/SSRF, authentication/authorization flaws, path traversal, and unsafe defaults. Provide severity-ranked findings and actionable remediations.\n\nAudit Scope:\n{prompt}",
+    "overrides": {
+      "mode": "plan",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "spec": {
+    "description": "Turn vague intent into a precise, executable technical specification",
+    "template": "[SPECIFICATION MODE / SPEC]\nTransform the user's idea into a clear, unambiguous, executable technical specification covering architecture, data models, APIs/interfaces, edge cases, and acceptance criteria.\n\nIntent / Idea:\n{prompt}",
+    "overrides": {
+      "mode": "plan",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "research": {
+    "description": "Deep read-only codebase and web research without modifying files",
+    "template": "[DEEP RESEARCH MODE / RESEARCH]\nInvestigate thoroughly using codebase search, file reads, and web search. Do NOT modify project files. Deliver a concise, well-cited synthesis.\n\nResearch Question:\n{prompt}",
+    "overrides": {
+      "mode": "plan",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "ponytail": {
+    "description": "Smallest, cleanest solution with zero bloat or over-engineering",
+    "template": "[PONYTAIL MODE / MINIMAL & ZERO-BLOAT]\nSolve this with the smallest, simplest, cleanest change that fully solves the problem. Avoid over-engineering, extra abstractions, or unnecessary dependencies.\n\nTask:\n{prompt}",
+    "overrides": {
+      "mode": "auto-approve",
+      "effort": "medium"
+    },
+    "created_by": "system"
+  },
+  "double_check": {
+    "description": "Execute on default model, then loop with a Pro/flagship reviewer until approved",
+    "template": "[MAKER-CHECKER VERIFICATION LOOP / DOUBLE-CHECK]\nFollow this strict 2-agent quality loop using your current default model as the Maker:\n1. IMPLEMENT: Complete the user's request thoroughly on your current model.\n2. SUBMIT TO REVIEWER: As soon as you finish, invoke a dedicated reviewer subagent using `invoke_subagent(TypeName='self', Role='Senior Flagship Reviewer', Model='pro', Prompt=...)` (or if in Swarm mode, a worker pinned to `claude-opus-5-5` or `gemini-4-carbon`). Send the reviewer a complete summary of the project, all modified/created file paths, and test/command outputs.\n3. CRITIQUE & FIX LOOP: Instruct the reviewer to read the actual files, run checks if needed, and list every bug, edge case, missing requirement, or regression. If the reviewer reports ANY issue, fix it yourself, re-verify, and reply to the SAME reviewer via `send_message` with the updated summary.\n4. REPEAT: Continue this Maker -> Reviewer -> Fix loop until the reviewer explicitly replies `APPROVED`.\nOnly then present the final verified result and reviewer verdict to the user.\n\nMission:\n{prompt}",
+    "overrides": {
+      "mode": "auto-approve",
+      "multi_agent": true,
+      "timeout": 0
+    },
+    "created_by": "system"
+  },
+  "tdd": {
+    "description": "Strict Test-Driven Development: failing test -> minimal fix -> refactor -> green",
+    "template": "[TEST-DRIVEN DEVELOPMENT MODE / TDD]\nFollow strict Red-Green-Refactor: (1) write a failing test reproducing the requirement/bug, (2) run it to confirm failure, (3) implement the minimal code to pass, (4) refactor cleanly and re-run the full test suite until green.\n\nTask:\n{prompt}",
+    "overrides": {
+      "mode": "auto-approve",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "refactor": {
+    "description": "Clean up & simplify code without changing behavior, keeping tests green",
+    "template": "[SAFE REFACTORING MODE / REFACTOR]\nImprove code structure, readability, and eliminate duplication without altering external behavior. Run tests before and after to guarantee zero regressions.\n\nRefactoring Target:\n{prompt}",
+    "overrides": {
+      "mode": "auto-approve",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "explain": {
+    "description": "Clear, structured explanation of code, architecture, or errors (read-only)",
+    "template": "[EXPLANATION MODE / EXPLAIN]\nInspect the relevant files/logs and explain clearly how it works, step by step, citing exact file paths and symbols. Do NOT modify any files.\n\nQuestion / Target:\n{prompt}",
+    "overrides": {
+      "mode": "plan",
+      "effort": "medium"
+    },
+    "created_by": "system"
+  },
+  "compact": {
+    "description": "Summarize current session state & persist key facts to memory",
+    "template": "[CONTEXT COMPACTION / COMPACT]\nProduce a concise, high-density summary of our current session and project state: (1) decisions made, (2) files modified/created, (3) current status & test results, (4) remaining next steps. Save any durable architectural or user facts via `mem.py`.\n\nFocus / Extra Notes:\n{prompt}",
+    "overrides": {
+      "mode": "plan",
+      "effort": "medium"
+    },
+    "created_by": "system"
+  },
+  "handoff": {
+    "description": "Generate a complete self-contained handoff brief for a fresh session",
+    "template": "[SESSION HANDOFF BRIEF / HANDOFF]\nCreate a complete, self-contained handoff document so a fresh session or another agent can resume immediately with zero context loss. Include: objective, architecture, exact file paths changed, commands/tests run, known issues, and immediate next actions. Persist key project facts via `mem.py`.\n\nHandoff Context:\n{prompt}",
+    "overrides": {
+      "mode": "plan",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "fast": {
+    "description": "On-the-fly preset: Gemini 4 Hydrogen (Low) for instant responses",
+    "template": "{prompt}",
+    "overrides": {
+      "model": "gemini-4-hydrogen-low",
+      "effort": "low"
+    },
+    "created_by": "system"
+  },
+  "ultra": {
+    "description": "On-the-fly preset: Gemini 4 Carbon (High) for maximum reasoning",
+    "template": "{prompt}",
+    "overrides": {
+      "model": "gemini-4-carbon-high",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "claude": {
+    "description": "On-the-fly preset: Claude Sonnet 5.5 (Medium) for this turn",
+    "template": "{prompt}",
+    "overrides": {
+      "model": "claude-sonnet-5-5-medium",
+      "effort": "medium"
+    },
+    "created_by": "system"
+  },
+  "opus": {
+    "description": "On-the-fly preset: Claude Opus 5.5 (High) for this turn",
+    "template": "{prompt}",
+    "overrides": {
+      "model": "claude-opus-5-5-high",
+      "effort": "high"
+    },
+    "created_by": "system"
+  },
+  "neon": {
+    "description": "On-the-fly preset: Gemini 4 Neon (Medium) for this turn",
+    "template": "{prompt}",
+    "overrides": {
+      "model": "gemini-4-neon-medium",
+      "effort": "medium"
+    },
+    "created_by": "system"
+  },
+  "hydrogen": {
+    "description": "On-the-fly preset: Gemini 4 Hydrogen (Medium) for this turn",
+    "template": "{prompt}",
+    "overrides": {
+      "model": "gemini-4-hydrogen-medium",
+      "effort": "medium"
+    },
+    "created_by": "system"
+  },
+  "carbon": {
+    "description": "On-the-fly preset: Gemini 4 Carbon (Medium) for this turn",
+    "template": "{prompt}",
+    "overrides": {
+      "model": "gemini-4-carbon-medium",
+      "effort": "medium"
+    },
+    "created_by": "system"
+  },
+  "orchestrator": {
+    "description": "On-the-fly preset: Orchestrator (Neon) for this turn",
+    "template": "{prompt}",
+    "overrides": {
+      "model": "gemini-pro-orchestrator-neon",
+      "effort": "medium"
+    },
+    "created_by": "system"
   }
 }

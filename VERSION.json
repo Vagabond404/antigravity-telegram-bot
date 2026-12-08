@@ -1,7 +1,7 @@
 {
-  "bot_version": "5.3.0",
-  "min_agy_version": "1.5.9",
+  "bot_version": "5.4.0",
+  "min_agy_version": "1.5.20",
   "repository": "https://github.com/Vagabond404/antigravity-telegram-bot.git",
   "branch": "main",
-  "changelog": "Antigravity Telegram Agent v5.3.0: Added full support for Gemini 4 Neon & Orchestrator (Neon), native Temporary Web Upload Portal (upload_portal.py) for large/multi-file uploads with automatic agent wake-up, and true autonomous agent self-invocation (self_call.py & full-context scheduled prompt turns)."
+  "changelog": "Antigravity Telegram Agent v5.4.0: Updated full system for Antigravity CLI v1.5.20 (Orchestrator Carbon/Argon/Neon, Gemini 4 Neon/Hydrogen/Carbon, Claude 5.5, run_workflow); fixed Telegram split-message aggregation so long multi-part messages are combined into a single AI turn; added inline & slash prompt commands (/drill_me, /verify, /qa, /review, /debug, /security, /spec, /research, /ponytail, /swarm, etc.)."
 }

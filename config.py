@@ -201,6 +201,8 @@ MODEL_FAMILIES: Dict[str, List[str]] = {
     ],
     "orchestrator": [
         "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator",
+        "gemini-pro-orchestrator-argon",
         "gemini-pro-orchestrator-g1-pro",
     ],
     "claude": [

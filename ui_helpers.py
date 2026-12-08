@@ -726,7 +726,13 @@ def get_mode_selection_keyboard(current_mode: str, user_lang: str = "en") -> Inl
 def to_base_model_id(model_id: str) -> str:
     """Normalize any full model ID (with effort suffix) to its clean base model ID."""
     m = (model_id or "").strip()
-    if m in ("auto", "gemini-pro-orchestrator-g1-pro"):
+    if m in (
+        "auto",
+        "gemini-pro-orchestrator",
+        "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator-argon",
+        "gemini-pro-orchestrator-g1-pro",
+    ):
         return m
     for suffix in ("-xhigh", "-high", "-medium", "-low", "-max"):
         if m.endswith(suffix):
@@ -737,6 +743,8 @@ def to_base_model_id(model_id: str) -> str:
 BASE_MODEL_LABELS: Dict[str, Tuple[str, str]] = {
     "auto": ("🤖 Auto (Routage Intelligent Tâche & Quota)", "🤖 Auto (Smart Task & Quota Routing)"),
     "gemini-pro-orchestrator-neon": ("🎛️ Orchestrator (Neon) [Pro/Ultra]", "🎛️ Orchestrator (Neon) [Pro/Ultra]"),
+    "gemini-pro-orchestrator": ("🎛️ Orchestrator (Carbon) [Ultra]", "🎛️ Orchestrator (Carbon) [Ultra]"),
+    "gemini-pro-orchestrator-argon": ("🎛️ Orchestrator (Argon) [Pro/Ultra]", "🎛️ Orchestrator (Argon) [Pro/Ultra]"),
     "gemini-pro-orchestrator-g1-pro": ("🎛️ Gemini Pro Orchestrator (Argon) [Pro/Ultra]", "🎛️ Gemini Pro Orchestrator (Argon) [Pro/Ultra]"),
     "gemini-4-neon": ("🌟 Gemini 4 Neon [Pro/Ultra]", "🌟 Gemini 4 Neon [Pro/Ultra]"),
     "gemini-4-hydrogen": ("🚀 Gemini 4 Hydrogen [Pro/Ultra]", "🚀 Gemini 4 Hydrogen [Pro/Ultra]"),
@@ -757,7 +765,9 @@ MODEL_SUPPORTED_EFFORTS: Dict[str, List[str]] = {
     "claude-sonnet-5-5": ["auto", "low", "medium", "high"],
     "claude-opus-5-5": ["auto", "low", "medium", "high"],
     "gemini-pro-orchestrator-neon": ["auto", "medium", "high"],
+    "gemini-pro-orchestrator-argon": ["auto", "medium", "high"],
     "gemini-pro-orchestrator-g1-pro": ["auto", "medium", "high"],
+    "gemini-pro-orchestrator": ["auto", "medium", "high"],
     "gpt-oss-120b": ["medium"],
     "auto": ["auto", "low", "medium", "high", "xhigh", "max"],
 }
@@ -806,7 +816,7 @@ def get_model_selection_keyboard(
         if tier == "free" and any(k in base_id for k in ("carbon", "argon", "hydrogen", "neon", "orchestrator", "claude")):
             is_locked = True
             lock_suffix = " 🔒 [Pro]" if is_fr else " 🔒 [Pro]"
-        elif tier == "pro" and "carbon" in base_id:
+        elif tier == "pro" and ("carbon" in base_id or base_id == "gemini-pro-orchestrator"):
             is_locked = True
             lock_suffix = " 🔒 [Ultra]" if is_fr else " 🔒 [Ultra]"
 
